@@ -158,6 +158,39 @@ function formatSunset(isoString) {
   return d.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' });
 }
 
+// Road-ice estimate from recent and forecast snow, rain and temperature.
+// Not a measurement: a rule of thumb for when wet or snow-covered roads are likely to freeze.
+const ICE = {
+  none:     { n: 0, label: 'Unlikely',   icon: '',  bg: 'var(--green-bg)',  tx: 'var(--green-tx)' },
+  possible: { n: 1, label: 'Possible',   icon: '⚠️', bg: 'var(--amber-bg)',  tx: 'var(--amber-tx)' },
+  likely:   { n: 2, label: 'Likely',     icon: '⚠️', bg: 'var(--red-bg)',    tx: 'var(--red-tx)' },
+};
+function iceRiskForDay(day, i) {
+  if (!day || i == null || i < 0) return { level: ICE.none, reason: 'Not enough data' };
+  const tmin = day.temperature_2m_min[i], tmax = day.temperature_2m_max[i], wmo = day.weather_code[i];
+  const precip = (day.precipitation_sum && day.precipitation_sum[i]) || 0;
+  const snow = (day.snowfall_sum && day.snowfall_sum[i]) || 0;
+  const prevPrecip = i > 0 ? ((day.precipitation_sum && day.precipitation_sum[i - 1]) || 0) : 0;
+  const prevSnow = i > 0 ? ((day.snowfall_sum && day.snowfall_sum[i - 1]) || 0) : 0;
+  const prevTmax = i > 0 ? day.temperature_2m_max[i - 1] : null;
+  const freezingRain = wmo === 66 || wmo === 67;
+  const wetRecently = precip > 0.3 || snow > 0.2 || prevPrecip > 0.3 || prevSnow > 0.2;
+  const meltedSnowAround = prevSnow > 0.5 && prevTmax != null && prevTmax > 0;
+  if (freezingRain) return { level: ICE.likely, reason: 'Freezing rain in the forecast' };
+  if (wetRecently && tmin <= 0) {
+    if (meltedSnowAround || tmin <= -3) return { level: ICE.likely, reason: meltedSnowAround ? 'Melting snow likely to refreeze overnight' : 'Wet roads, well below freezing' };
+    return { level: ICE.possible, reason: 'Wet roads may refreeze overnight' };
+  }
+  if (!wetRecently && tmin <= -3 && tmax < 1) return { level: ICE.possible, reason: 'Cold enough for frost on untreated roads' };
+  return { level: ICE.none, reason: 'Roads should stay dry or above freezing' };
+}
+function todayDailyIndex(day) {
+  if (!day || !day.time) return -1;
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Europe/Helsinki' });
+  const idx = day.time.indexOf(todayStr);
+  return idx;
+}
+
 function renderNow(d) {
   const now = new Date();
   let i = d.hourly.time.findIndex(t => new Date(t) >= now);
@@ -174,8 +207,9 @@ function renderNow(d) {
   const gr = getGear(temp, wind, wmo);
   const ts = now.toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' });
 
-  // Sunset from daily data (today = index 0)
-  const sunsetStr = d.daily && d.daily.sunset ? formatSunset(d.daily.sunset[0]) : '—';
+  const todayIdx = todayDailyIndex(d.daily);
+  const sunsetStr = d.daily && d.daily.sunset ? formatSunset(d.daily.sunset[todayIdx >= 0 ? todayIdx : 0]) : '—';
+  const ice = iceRiskForDay(d.daily, todayIdx);
 
   // Build 24-hour bars from now, grouped into 2-hour buckets (12 bars total)
   const hrs = [];
@@ -235,6 +269,11 @@ function renderNow(d) {
       <span style="font-size:12px;color:${l.tx};opacity:0.75;">${sc} / 5</span>
     </div>
 
+    <div style="display:flex;align-items:center;gap:6px;margin:-6px 0 14px;font-size:12px;color:var(--text2);">
+      <span style="font-size:13px;">${ice.level.icon}</span>
+      <span>Ice on road: <b style="color:var(--text);">${ice.level.label}</b> — ${ice.reason}</span>
+    </div>
+
     <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px;">
       <div>
         <div class="label">Wind</div>
@@ -271,15 +310,19 @@ function renderNow(d) {
 
 function renderWeek(d) {
   const day=d.daily, names=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-  const rows=day.time.map((ds,i)=>{
-    const name=i===0?'Today':i===1?'Tomorrow':names[new Date(ds).getDay()];
+  const todayIdx = Math.max(0, todayDailyIndex(day));
+  const rows=day.time.slice(todayIdx).map((ds,k)=>{
+    const i=todayIdx+k;
+    const name=k===0?'Today':k===1?'Tomorrow':names[new Date(ds).getDay()];
     const tmax=day.temperature_2m_max[i], tmin=day.temperature_2m_min[i];
     const wind=day.wind_speed_10m_max[i], gust=day.wind_gusts_10m_max[i], wmo=day.weather_code[i];
     const avgTemp=(tmax+tmin)/2;
     const sc=getScore(avgTemp,wind,gust,wmo);
     const l=getLabel(sc,avgTemp);
+    const ice=iceRiskForDay(day,i);
+    const iceTag = ice.level.n>0 ? `<span title="Ice on road: ${ice.level.label} — ${ice.reason}" style="font-size:12px;margin-left:4px;">${ice.level.icon}</span>` : '';
     return `<div class="day-row">
-      <div style="width:76px;flex-shrink:0;font-size:13px;font-weight:500;">${name}</div>
+      <div style="width:76px;flex-shrink:0;font-size:13px;font-weight:500;">${name}${iceTag}</div>
       <div style="font-size:18px;flex-shrink:0;width:26px;line-height:1;">${wmoIcon(wmo)}</div>
       <div style="flex:1;min-width:0;">
         <div style="font-size:12px;">${Math.round(tmin)}° – ${Math.round(tmax)}°</div>
@@ -293,9 +336,10 @@ function renderWeek(d) {
     <div style="font-size:12px;font-weight:500;margin-bottom:8px;">7-day forecast</div>
     ${rows.join('')}
     <hr>
-    <div style="display:flex;flex-wrap:wrap;gap:5px;">
+    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px;">
       ${LEVELS.map(l=>`<span style="font-size:10px;background:${l.bg};color:${l.tx};padding:2px 8px;border-radius:999px;">${l.n} · ${l.label}</span>`).join('')}
     </div>
+    <div style="font-size:10px;color:var(--text3);">⚠️ next to a day = possible or likely ice on the road, from recent snow, rain and temperature.</div>
   `;
 }
 
@@ -303,8 +347,8 @@ async function load() {
   try {
     const url = 'https://api.open-meteo.com/v1/forecast?latitude=60.1699&longitude=24.9384'
       + '&hourly=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,weather_code,precipitation,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,snowfall'
-      + '&daily=temperature_2m_max,temperature_2m_min,wind_speed_10m_max,wind_gusts_10m_max,weather_code,sunrise,sunset'
-      + '&wind_speed_unit=ms&forecast_days=7&timezone=Europe%2FHelsinki';
+      + '&daily=temperature_2m_max,temperature_2m_min,wind_speed_10m_max,wind_gusts_10m_max,weather_code,sunrise,sunset,precipitation_sum,snowfall_sum'
+      + '&wind_speed_unit=ms&forecast_days=7&past_days=1&timezone=Europe%2FHelsinki';
     const res = await fetch(url);
     if (!res.ok) throw new Error();
     const data = await res.json();
