@@ -461,16 +461,17 @@ setInterval(load, 30*60*1000);
     const sunrise = d.daily && d.daily.sunrise ? hm(localMs(d.daily.sunrise[0])) : '—';
     const sunset = d.daily && d.daily.sunset ? hm(localMs(d.daily.sunset[0])) : '—';
 
-    // 24-hour bars
-    const best = win.reduce((a, r) => r.score > a.score ? r : a, win[0]);
+    // 24-hour bars, 3-hour blocks
+    const best = win3.reduce((a, r) => r.score > a.score ? r : a, win3[0]);
     const top = Math.max(2, Math.ceil(best.score * 1.1));
     const BAR = 44;
-    const bars = win.map(r => {
+    const bars = win3.map(r => {
       const lv = r.alt <= 0 ? NIGHT : level(r.score);
       const bh = r.alt <= 0 ? 2 : Math.max(3, r.score / top * BAR);
-      const lab = r.p.h === 0 ? r.p.wd : (r.p.h % 3 === 0 ? r.p.h + 'h' : '');
-      const tip = r.p.wd + ' ' + pad(r.p.h) + ':00, ' + fmt(r.score) + ' of 10, cloud ' + Math.round(r.cc) + '%';
+      const lab = r.p.wd + ' ' + pad(r.p.h);
+      const tip = r.p.wd + ' ' + pad(r.p.h) + ':00, ' + fmt(r.score) + ' of 10, ' + r.clear + '% clear sky';
       return '<div title="' + tip + '" aria-label="' + tip + '" style="display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;min-width:0;">' +
+        '<div class="clearpct">' + (r.alt > 0 ? r.clear + '%' : '') + '</div>' +
         '<div style="width:100%;height:' + BAR + 'px;display:flex;align-items:flex-end;"><div style="width:100%;height:' + bh.toFixed(1) + 'px;background:' + lv.bg + ';border-radius:2px;' + (r.alt <= 0 ? 'opacity:.6;' : '') + '"></div></div>' +
         '<div style="font-size:8px;color:var(--text3);height:10px;white-space:nowrap;">' + lab + '</div></div>';
     }).join('');
@@ -496,8 +497,8 @@ setInterval(load, 30*60*1000);
       '</div>' +
       '<hr>' +
       '<div style="font-size:11px;color:var(--text2);margin-bottom:4px;">Next 24 hours</div>' +
-      '<div style="font-size:10px;color:var(--text3);margin-bottom:8px;">Each bar = 1 h · height = score (scale 0–' + top + ') · best hour ' + pad(best.p.h) + ':00, ' + fmt(best.score) + '</div>' +
-      '<div style="display:flex;gap:2px;align-items:flex-end;">' + bars + '</div>' +
+      '<div style="font-size:10px;color:var(--text3);margin-bottom:8px;">Each bar = 3 h · number on top = chance of clear sky · height = score (scale 0–' + top + ') · best block ' + pad(best.p.h) + ':00, ' + fmt(best.score) + '</div>' +
+      '<div style="display:flex;gap:3px;align-items:flex-end;">' + bars + '</div>' +
       '<div class="updated">Updated ' + new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' }) + ' · refreshes every 30 min</div>';
 
     // Coming days in 4-hour blocks
@@ -510,17 +511,18 @@ setInterval(load, 30*60*1000);
     }
     const days = [...by.values()].filter(a => a.length >= 20).slice(0, 6);
     let head = '<div class="day-row" style="border:0;padding:0 0 2px;"><div style="width:52px;flex-shrink:0;"></div><div class="blocks">';
-    for (let b = 0; b < 6; b++) head += '<div class="blk-h">' + pad(b * 4) + '–' + pad(b * 4 + 4) + '</div>';
+    for (let b = 0; b < 8; b++) head += '<div class="blk-h">' + pad(b * 3) + '</div>';
     head += '</div><div style="width:40px;flex-shrink:0;text-align:center;font-size:9px;color:var(--text3);">Day</div></div>';
     const rows = days.map(a => {
       const f = a[0].p;
       let cells = '';
-      for (let b = 0; b < 6; b++) {
-        const g = a.filter(r => Math.floor(r.p.h / 4) === b);
+      for (let b = 0; b < 8; b++) {
+        const g = a.filter(r => Math.floor(r.p.h / 3) === b);
         const s = g.reduce((t, r) => t + r.score, 0) / (g.length || 1);
         const cc = g.reduce((t, r) => t + r.cc, 0) / (g.length || 1);
-        if (!g.length || s < 0.05) { cells += '<div class="blk" style="background:var(--bg2);color:var(--text3);">–</div>'; continue; }
-        cells += '<div class="blk" title="cloud ' + Math.round(cc) + '%" style="background:' + level(s).bg + ';">' + fmt(s) + '</div>';
+        const clear = Math.round(100 - cc);
+        if (!g.length || s < 0.05) { cells += '<div class="blk" title="' + clear + '% clear sky" style="background:var(--bg2);color:var(--text3);">–</div>'; continue; }
+        cells += '<div class="blk" title="' + clear + '% clear sky" style="background:' + level(s).bg + ';">' + fmt(s) + '</div>';
       }
       const dayS = a.reduce((t, r) => t + r.w, 0) / REF_DAY * 10;
       const lvd = dayS < 0.05 ? NIGHT : level(dayS);
@@ -530,7 +532,7 @@ setInterval(load, 30*60*1000);
     }).join('');
     el('sun-week-card').innerHTML =
       '<div style="font-size:12px;font-weight:500;margin-bottom:8px;">Coming days</div>' + head + rows +
-      '<hr><div style="font-size:11px;color:var(--text2);line-height:1.5;">Score 10 = a clear summer midday in Helsinki (about ' + Math.round(REF_PEAK) + ' W/m²). Blocks show the 4-hour average, "Day" compares the whole day with a clear summer day.</div>' +
+      '<hr><div style="font-size:11px;color:var(--text2);line-height:1.5;">Score 10 = a clear summer midday in Helsinki (about ' + Math.round(REF_PEAK) + ' W/m²). Blocks show the 3-hour average score; hold a block to see its chance of clear sky. "Day" compares the whole day with a clear summer day.</div>' +
       '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;">' +
         LV.map((l, k) => '<span style="font-size:10px;background:' + l.bg + ';color:#000;padding:2px 8px;border-radius:999px;">' + (k ? LV[k - 1].max : 0) + '+ ' + l.label + '</span>').join('') +
       '</div>';
